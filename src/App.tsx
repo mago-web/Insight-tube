@@ -1,0 +1,504 @@
+import { BookOpen, CheckCircle2, Layers, ListChecks, Sparkles, Youtube } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { useEffect, useMemo, useState } from 'react';
+import { ActionPointsSection } from './components/ActionPointsSection.tsx';
+import { CopyButton } from './components/CopyButton.tsx';
+import { DerivedContentStudio } from './components/DerivedContentStudio.tsx';
+import { HistoryDrawer } from './components/HistoryDrawer.tsx';
+import { KeyPointsJourney } from './components/KeyPointsJourney.tsx';
+import { ResultsSkeleton } from './components/ResultsSkeleton.tsx';
+import { TopBar } from './components/TopBar.tsx';
+import { TranscriptInputPanel } from './components/TranscriptInputPanel.tsx';
+import { SAMPLE_TRANSCRIPTS, type SampleTranscript } from './data/sampleTranscripts.ts';
+import type { SavedAnalysisEntry, VideoAnalysisResult } from './types/analysis.ts';
+import { formatFullReportMarkdown, getCategoryLabelPt } from './utils/formatters.ts';
+
+type ResultTab = 'summary' | 'actions' | 'ideas';
+
+const STORAGE_KEY = 'insighttube_history_v1';
+
+function readStoredHistory(): SavedAnalysisEntry[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export default function App() {
+  const [videoUrlOrTitle, setVideoUrlOrTitle] = useState('');
+  const [transcriptText, setTranscriptText] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [analysis, setAnalysis] = useState<VideoAnalysisResult | null>(null);
+  const [activeTitle, setActiveTitle] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<ResultTab>('summary');
+  const [completedSteps, setCompletedSteps] = useState<number[]>([]);
+
+  const [history, setHistory] = useState<SavedAnalysisEntry[]>(() => readStoredHistory());
+  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(history));
+    } catch {
+      // Ignore quota errors cleanly
+    }
+  }, [history]);
+
+  const showActionPointsTab = Boolean(
+    analysis &&
+      analysis.video_classification.is_educational_or_informational &&
+      analysis.action_points.length > 0,
+  );
+
+  // If current result does not have Action Points and tab was 'actions', switch back to 'summary'
+  useEffect(() => {
+    if (!showActionPointsTab && activeTab === 'actions') {
+      setActiveTab('summary');
+    }
+  }, [showActionPointsTab, activeTab]);
+
+  function notifyCopied(label: string) {
+    setToastMessage(`${label} copiado para a área de transferência.`);
+    window.setTimeout(() => {
+      setToastMessage((prev) =>
+        prev === `${label} copiado para a área de transferência.` ? null : prev,
+      );
+    }, 2200);
+  }
+
+  async function runAnalysis(textToAnalyze: string, titleContext: string) {
+    setIsLoading(true);
+    setErrorMessage(null);
+
+    try {
+      const response = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          transcript_text: textToAnalyze,
+          video_url_or_title: titleContext,
+        }),
+      });
+
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload?.error || 'Não foi possível analisar a transcrição.');
+      }
+
+      const result = payload as VideoAnalysisResult;
+      const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const resolvedTitle = titleContext.trim() || result.video_classification.detected_topic;
+
+      const newEntry: SavedAnalysisEntry = {
+        id: entryId,
+        createdAt: new Date().toISOString(),
+        videoUrlOrTitle: resolvedTitle,
+        transcriptExcerpt: textToAnalyze.trim().slice(0, 140),
+        transcriptLength: textToAnalyze.trim().length,
+        result,
+        completedSteps: [],
+      };
+
+      setAnalysis(result);
+      setActiveTitle(resolvedTitle);
+      setActiveTab('summary');
+      setCompletedSteps([]);
+      setActiveHistoryId(entryId);
+      setHistory((prev) => [newEntry, ...prev].slice(0, 20));
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Ocorreu um erro inesperado ao analisar o texto.',
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  function handleSubmit() {
+    if (transcriptText.trim().length < 80) {
+      setErrorMessage(
+        'Cole uma transcrição com pelo menos 80 caracteres para extrair os 10 pontos-chave.',
+      );
+      return;
+    }
+    void runAnalysis(transcriptText, videoUrlOrTitle);
+  }
+
+  function handleLoadSample(sample: SampleTranscript) {
+    setVideoUrlOrTitle(sample.videoUrlOrTitle);
+    setTranscriptText(sample.transcriptText);
+    setErrorMessage(null);
+    void runAnalysis(sample.transcriptText, sample.videoUrlOrTitle);
+  }
+
+  function handleClearInput() {
+    setVideoUrlOrTitle('');
+    setTranscriptText('');
+    setErrorMessage(null);
+  }
+
+  function handleResetWorkspace() {
+    setVideoUrlOrTitle('');
+    setTranscriptText('');
+    setAnalysis(null);
+    setActiveTitle('');
+    setActiveHistoryId(null);
+    setCompletedSteps([]);
+    setErrorMessage(null);
+    setActiveTab('summary');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleToggleActionStep(step: number) {
+    setCompletedSteps((prev) => {
+      const next = prev.includes(step) ? prev.filter((s) => s !== step) : [...prev, step];
+      if (activeHistoryId) {
+        setHistory((hist) =>
+          hist.map((entry) =>
+            entry.id === activeHistoryId ? { ...entry, completedSteps: next } : entry,
+          ),
+        );
+      }
+      return next;
+    });
+  }
+
+  function handleSelectHistoryEntry(entry: SavedAnalysisEntry) {
+    setVideoUrlOrTitle(entry.videoUrlOrTitle);
+    setAnalysis(entry.result);
+    setActiveTitle(entry.videoUrlOrTitle);
+    setCompletedSteps(entry.completedSteps ?? []);
+    setActiveHistoryId(entry.id);
+    setActiveTab('summary');
+    setErrorMessage(null);
+  }
+
+  function handleDeleteHistoryEntry(id: string) {
+    setHistory((prev) => prev.filter((item) => item.id !== id));
+    if (activeHistoryId === id) {
+      setActiveHistoryId(null);
+    }
+  }
+
+  function handleNavigateSection(section: 'summary' | 'ideas' | 'samples') {
+    if (section === 'samples') {
+      document.getElementById('samples-anchor')?.scrollIntoView({ behavior: 'smooth' });
+      return;
+    }
+    if (analysis) {
+      setActiveTab(section);
+      document.getElementById('results-workspace')?.scrollIntoView({ behavior: 'smooth' });
+    } else {
+      document.getElementById('transcript-textarea')?.focus();
+    }
+  }
+
+  const fullMarkdown = useMemo(
+    () => (analysis ? formatFullReportMarkdown(analysis, activeTitle) : ''),
+    [analysis, activeTitle],
+  );
+
+  const totalDerivedCount = analysis
+    ? analysis.derived_content_ideas.short_videos.length +
+      analysis.derived_content_ideas.blog_posts.length +
+      analysis.derived_content_ideas.social_media_posts.length
+    : 0;
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <TopBar
+        hasResult={Boolean(analysis)}
+        historyCount={history.length}
+        onNavigateSection={handleNavigateSection}
+        onOpenHistory={() => setIsHistoryOpen(true)}
+        onResetWorkspace={handleResetWorkspace}
+      />
+
+      <main className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6 lg:px-8">
+        <div className="mb-8 max-w-3xl">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl [text-wrap:balance]">
+            Extraia 10 pontos-chave, passos práticos e novos conteúdos de qualquer vídeo
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600 sm:text-base">
+            Cole a transcrição do YouTube para mapear a jornada do vídeo por timestamp, identificar
+            ações aplicáveis em aulas e gerar roteiros para Shorts, blog e redes sociais.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[410px_1fr]">
+          <aside className="lg:sticky lg:top-24">
+            <TranscriptInputPanel
+              videoUrlOrTitle={videoUrlOrTitle}
+              transcriptText={transcriptText}
+              isLoading={isLoading}
+              errorMessage={errorMessage}
+              onChangeVideoUrlOrTitle={setVideoUrlOrTitle}
+              onChangeTranscriptText={setTranscriptText}
+              onLoadSample={handleLoadSample}
+              onClear={handleClearInput}
+              onSubmit={handleSubmit}
+            />
+          </aside>
+
+          <section id="results-workspace" aria-label="Painel de resultados" className="min-w-0">
+            {isLoading ? (
+              <ResultsSkeleton />
+            ) : !analysis ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-8">
+                <div className="max-w-xl">
+                  <div className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-600">
+                    <Youtube className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <h2 className="mt-4 text-lg font-semibold text-slate-900">
+                    Pronto para transformar uma transcrição em insights estruturados
+                  </h2>
+                  <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                    Cole a transcrição no painel ao lado ou carregue um dos exemplos para ver o
+                    resultado organizado por jornada temporal, checklist condicional e canais de
+                    conteúdo.
+                  </p>
+
+                  <div className="mt-5 flex flex-wrap gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleLoadSample(SAMPLE_TRANSCRIPTS[0])}
+                      className="cursor-pointer rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      Testar Exemplo Educacional
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleLoadSample(SAMPLE_TRANSCRIPTS[1])}
+                      className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      Testar Exemplo Entretenimento
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-8 grid grid-cols-1 gap-6 border-t border-slate-200 pt-6 sm:grid-cols-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                      <Layers className="h-4 w-4 text-blue-600" aria-hidden="true" />
+                      <span>10 Pontos-Chave</span>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                      Linha do tempo exata com 10 marcos objetivos associados aos respectivos
+                      timestamps do vídeo.
+                    </p>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                      <ListChecks className="h-4 w-4 text-blue-600" aria-hidden="true" />
+                      <span>Action Points Condicionais</span>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                      Checklist executável exibido automaticamente apenas quando o vídeo possui teor
+                      educacional ou tutorial.
+                    </p>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                      <Sparkles className="h-4 w-4 text-blue-600" aria-hidden="true" />
+                      <span>Conteúdo Derivado</span>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                      Ganchos para Shorts/Reels/TikTok, pautas SEO para blog e formatos para redes
+                      sociais prontos para copiar.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-slate-200 bg-white">
+                <div className="flex flex-col gap-4 border-b border-slate-200 p-6 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                      <span className="font-semibold text-slate-700">
+                        {getCategoryLabelPt(analysis.video_classification.content_category)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">10 pontos-chave</span>
+                      <span aria-hidden="true">·</span>
+                      {showActionPointsTab ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                          <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            Conteúdo instrutivo ({analysis.action_points.length} passos de ação)
+                          </span>
+                        </span>
+                      ) : (
+                        <span>Sem guia prático (formato não instrucional)</span>
+                      )}
+                    </div>
+
+                    <h2 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl [text-wrap:balance]">
+                      {activeTitle || analysis.video_classification.detected_topic}
+                    </h2>
+
+                    {activeTitle &&
+                      activeTitle !== analysis.video_classification.detected_topic && (
+                        <p className="text-xs text-slate-500">
+                          Tema detectado: {analysis.video_classification.detected_topic}
+                        </p>
+                      )}
+                  </div>
+
+                  <CopyButton
+                    text={fullMarkdown}
+                    label="Copiar Tudo"
+                    copiedLabel="Tudo Copiado"
+                    onCopied={notifyCopied}
+                  />
+                </div>
+
+                <div className="border-b border-slate-200 px-6 py-3">
+                  <div
+                    role="tablist"
+                    aria-label="Seções da análise"
+                    className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'summary'}
+                      onClick={() => setActiveTab('summary')}
+                      className={`cursor-pointer rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        activeTab === 'summary'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      10 Pontos-Chave
+                    </button>
+
+                    {showActionPointsTab && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'actions'}
+                        onClick={() => setActiveTab('actions')}
+                        className={`cursor-pointer rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          activeTab === 'actions'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Pontos de Ação ({analysis.action_points.length})
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'ideas'}
+                      onClick={() => setActiveTab('ideas')}
+                      className={`cursor-pointer rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        activeTab === 'ideas'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Ideias de Conteúdo ({totalDerivedCount})
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-6">
+                  <AnimatePresence mode="wait">
+                    {activeTab === 'summary' && (
+                      <motion.div
+                        key="summary"
+                        initial={{ opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -4 }}
+                        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                      >
+                        <KeyPointsJourney
+                          result={analysis}
+                          videoTitle={activeTitle}
+                          onCopied={notifyCopied}
+                        />
+                      </motion.div>
+                    )}
+
+                    {activeTab === 'actions' && showActionPointsTab && (
+                      <motion.div
+                        key="actions"
+                        initial={{ opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -4 }}
+                        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                      >
+                        <ActionPointsSection
+                          result={analysis}
+                          videoTitle={activeTitle}
+                          completedSteps={completedSteps}
+                          onToggleStep={handleToggleActionStep}
+                          onCopied={notifyCopied}
+                        />
+                      </motion.div>
+                    )}
+
+                    {activeTab === 'ideas' && (
+                      <motion.div
+                        key="ideas"
+                        initial={{ opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -4 }}
+                        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                      >
+                        <DerivedContentStudio
+                          result={analysis}
+                          videoTitle={activeTitle}
+                          onCopied={notifyCopied}
+                        />
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+
+      <HistoryDrawer
+        isOpen={isHistoryOpen}
+        entries={history}
+        activeId={activeHistoryId}
+        onClose={() => setIsHistoryOpen(false)}
+        onSelectEntry={handleSelectHistoryEntry}
+        onDeleteEntry={handleDeleteHistoryEntry}
+      />
+
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            transition={{ duration: 0.15 }}
+            role="status"
+            aria-live="polite"
+            className="fixed right-6 bottom-6 z-50 flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg"
+          >
+            <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+            <span>{toastMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "InsightTube — Análise de Transcrições & Conteúdo",
+  "description": "Transforme transcrições de vídeos do YouTube em resumo com 10 pontos-chave e timestamps, pontos de ação educacionais e ideias de conteúdo derivado.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
