@@ -2,9 +2,11 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { VideoAnalysisResult } from '../src/types/analysis.ts';
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY não configurada no ambiente do servidor.');
+    throw new Error(
+      'GEMINI_API_KEY_MISSING: Variável de ambiente GEMINI_API_KEY não configurada no servidor.',
+    );
   }
   return new GoogleGenAI({
     apiKey,
@@ -14,6 +16,10 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function getGeminiModel(): string {
+  return process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
 }
 
 const ANALYSIS_SCHEMA = {
@@ -209,7 +215,9 @@ function normalizeResult(raw: VideoAnalysisResult): VideoAnalysisResult {
   return {
     video_classification: {
       is_educational_or_informational: isEducational,
-      content_category: raw.video_classification?.content_category ?? (isEducational ? 'educational' : 'entertainment'),
+      content_category:
+        raw.video_classification?.content_category ??
+        (isEducational ? 'educational' : 'entertainment'),
       detected_topic: raw.video_classification?.detected_topic?.trim() || 'Tema geral do vídeo',
     },
     summary_10_key_points: sortedPoints,
@@ -238,6 +246,7 @@ export async function analyzeYoutubeTranscript(
   videoUrlOrTitle?: string,
 ): Promise<VideoAnalysisResult> {
   const ai = getGeminiClient();
+  const model = getGeminiModel();
 
   const contextHeader = videoUrlOrTitle?.trim()
     ? `Título ou link de contexto informado pelo usuário: ${videoUrlOrTitle.trim()}\n\n`
@@ -251,7 +260,7 @@ export async function analyzeYoutubeTranscript(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model,
         contents: prompt,
         config: {
           systemInstruction: SYSTEM_INSTRUCTION,

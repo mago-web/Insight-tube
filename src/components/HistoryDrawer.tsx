@@ -1,11 +1,55 @@
-import { Trash2, X } from 'lucide-react';
+import { Database, RefreshCw, Trash2, X } from 'lucide-react';
 import type { SavedAnalysisEntry } from '../types/analysis.ts';
 import { getCategoryLabelPt } from '../utils/formatters.ts';
+import { CopyButton } from './CopyButton.tsx';
+
+export interface DbConnectionInfo {
+  configured: boolean;
+  connected: boolean;
+  tableReady: boolean;
+  errorCode?: string;
+  message?: string;
+}
+
+const SUPABASE_SCHEMA_SQL = `create table if not exists public.video_analyses (
+  id text primary key,
+  created_at timestamptz not null default now(),
+  video_url_or_title text not null default '',
+  transcript_excerpt text not null default '',
+  transcript_length integer not null default 0,
+  result jsonb not null,
+  completed_steps integer[] not null default '{}'
+);
+
+create index if not exists idx_video_analyses_created_at
+  on public.video_analyses (created_at desc);
+
+alter table public.video_analyses enable row level security;
+
+drop policy if exists "Allow public read video_analyses" on public.video_analyses;
+create policy "Allow public read video_analyses"
+  on public.video_analyses for select using (true);
+
+drop policy if exists "Allow public insert video_analyses" on public.video_analyses;
+create policy "Allow public insert video_analyses"
+  on public.video_analyses for insert with check (true);
+
+drop policy if exists "Allow public update video_analyses" on public.video_analyses;
+create policy "Allow public update video_analyses"
+  on public.video_analyses for update using (true) with check (true);
+
+drop policy if exists "Allow public delete video_analyses" on public.video_analyses;
+create policy "Allow public delete video_analyses"
+  on public.video_analyses for delete using (true);`;
 
 interface HistoryDrawerProps {
   isOpen: boolean;
   entries: SavedAnalysisEntry[];
   activeId: string | null;
+  dbStatus: DbConnectionInfo | null;
+  isSyncingDb: boolean;
+  onRefreshDb: () => void;
+  onCopied: (label: string) => void;
   onClose: () => void;
   onSelectEntry: (entry: SavedAnalysisEntry) => void;
   onDeleteEntry: (id: string) => void;
@@ -15,11 +59,17 @@ export function HistoryDrawer({
   isOpen,
   entries,
   activeId,
+  dbStatus,
+  isSyncingDb,
+  onRefreshDb,
+  onCopied,
   onClose,
   onSelectEntry,
   onDeleteEntry,
 }: HistoryDrawerProps) {
   if (!isOpen) return null;
+
+  const isTableMissing = dbStatus?.configured && dbStatus?.errorCode === 'PGRST205';
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/35 backdrop-blur-[1px]">
@@ -35,20 +85,70 @@ export function HistoryDrawer({
               Histórico de Análises
             </h2>
             <p className="text-xs text-slate-500">
-              Salvo localmente no seu navegador ({entries.length})
+              {dbStatus?.tableReady
+                ? `Sincronizado com Supabase · ${entries.length} registros`
+                : `Cache local (${entries.length})`}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fechar histórico"
-            className="cursor-pointer rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onRefreshDb}
+              disabled={isSyncingDb}
+              aria-label="Sincronizar histórico com o banco"
+              className="cursor-pointer rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${isSyncingDb ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar histórico"
+              className="cursor-pointer rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-4">
+          {isTableMissing && (
+            <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50/70 p-4">
+              <div className="flex items-start gap-2.5">
+                <Database className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <p className="text-xs font-semibold text-amber-900">
+                    Crie a tabela no Supabase para persistir na nuvem
+                  </p>
+                  <p className="text-xs leading-relaxed text-amber-800">
+                    A conexão com seu projeto Supabase foi autenticada, mas a tabela{' '}
+                    <code className="font-mono">public.video_analyses</code> ainda não existe.
+                    Copie o SQL abaixo, execute no SQL Editor do Supabase e clique em Verificar.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <CopyButton
+                      text={SUPABASE_SCHEMA_SQL}
+                      label="Copiar SQL da Tabela"
+                      copiedLabel="SQL Copiado"
+                      onCopied={onCopied}
+                    />
+                    <button
+                      type="button"
+                      onClick={onRefreshDb}
+                      disabled={isSyncingDb}
+                      className="cursor-pointer rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {isSyncingDb ? 'Verificando...' : 'Verificar Tabela'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {entries.length === 0 ? (
             <div className="py-12 text-center">
               <p className="text-sm font-medium text-slate-700">Nenhuma análise salva ainda</p>

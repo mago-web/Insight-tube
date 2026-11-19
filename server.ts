@@ -4,7 +4,13 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { analyzeYoutubeTranscript } from './server/gemini.ts';
+import {
+  handleAnalyzeTranscript,
+  handleDbStatus,
+  handleDeleteAnalysis,
+  handleListAnalyses,
+  handleUpdateAnalysisSteps,
+} from './server/handlers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,56 +26,29 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/db/status', async (_req, res) => {
+    const result = await handleDbStatus();
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/analyses', async (_req, res) => {
+    const result = await handleListAnalyses();
+    res.status(result.status).json(result.body);
+  });
+
+  app.patch('/api/analyses/:id', async (req, res) => {
+    const result = await handleUpdateAnalysisSteps(req.params.id, req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.delete('/api/analyses/:id', async (req, res) => {
+    const result = await handleDeleteAnalysis(req.params.id);
+    res.status(result.status).json(result.body);
+  });
+
   app.post('/api/analyze', async (req, res) => {
-    try {
-      const { transcript_text, video_url_or_title } = req.body ?? {};
-
-      if (typeof transcript_text !== 'string' || transcript_text.trim().length < 80) {
-        res.status(400).json({
-          error:
-            'Cole uma transcrição com pelo menos 80 caracteres para gerar os 10 pontos-chave e ideias de conteúdo.',
-        });
-        return;
-      }
-
-      if (transcript_text.length > 180000) {
-        res.status(400).json({
-          error: 'A transcrição excede o limite de 180.000 caracteres por análise.',
-        });
-        return;
-      }
-
-      const result = await analyzeYoutubeTranscript(
-        transcript_text,
-        typeof video_url_or_title === 'string' ? video_url_or_title : undefined,
-      );
-
-      res.json(result);
-    } catch (error) {
-      console.error('Erro ao analisar transcrição:', error);
-      const message = error instanceof Error ? error.message : String(error);
-
-      if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')) {
-        res.status(403).json({
-          error:
-            'Chave da API Gemini inválida ou sem permissão. Verifique a variável GEMINI_API_KEY em Settings > Secrets.',
-        });
-        return;
-      }
-
-      if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
-        res.status(429).json({
-          error:
-            'Limite de requisições atingido no momento. Aguarde alguns segundos e tente novamente.',
-        });
-        return;
-      }
-
-      res.status(500).json({
-        error:
-          'Não foi possível processar a transcrição agora. Verifique o texto enviado e tente novamente.',
-      });
-    }
+    const result = await handleAnalyzeTranscript(req.body);
+    res.status(result.status).json(result.body);
   });
 
   if (!isProd) {

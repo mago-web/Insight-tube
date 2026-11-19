@@ -1,10 +1,10 @@
 import { BookOpen, CheckCircle2, Layers, ListChecks, Sparkles, Youtube } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActionPointsSection } from './components/ActionPointsSection.tsx';
 import { CopyButton } from './components/CopyButton.tsx';
 import { DerivedContentStudio } from './components/DerivedContentStudio.tsx';
-import { HistoryDrawer } from './components/HistoryDrawer.tsx';
+import { type DbConnectionInfo, HistoryDrawer } from './components/HistoryDrawer.tsx';
 import { KeyPointsJourney } from './components/KeyPointsJourney.tsx';
 import { ResultsSkeleton } from './components/ResultsSkeleton.tsx';
 import { TopBar } from './components/TopBar.tsx';
@@ -28,6 +28,14 @@ function readStoredHistory(): SavedAnalysisEntry[] {
   }
 }
 
+interface AnalyzeApiResponse extends VideoAnalysisResult {
+  savedEntry?: SavedAnalysisEntry;
+  persistence?: {
+    saved: boolean;
+    status: DbConnectionInfo;
+  };
+}
+
 export default function App() {
   const [videoUrlOrTitle, setVideoUrlOrTitle] = useState('');
   const [transcriptText, setTranscriptText] = useState('');
@@ -43,6 +51,9 @@ export default function App() {
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
+  const [dbStatus, setDbStatus] = useState<DbConnectionInfo | null>(null);
+  const [isSyncingDb, setIsSyncingDb] = useState(false);
+
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -53,13 +64,38 @@ export default function App() {
     }
   }, [history]);
 
+  const syncFromSupabase = useCallback(async () => {
+    setIsSyncingDb(true);
+    try {
+      const response = await fetch('/api/analyses');
+      if (!response.ok) return;
+      const data = (await response.json()) as {
+        items?: SavedAnalysisEntry[];
+        status?: DbConnectionInfo;
+      };
+      if (data.status) {
+        setDbStatus(data.status);
+      }
+      if (data.status?.tableReady && Array.isArray(data.items)) {
+        setHistory(data.items);
+      }
+    } catch {
+      // Keep local cache silently if network fails
+    } finally {
+      setIsSyncingDb(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncFromSupabase();
+  }, [syncFromSupabase]);
+
   const showActionPointsTab = Boolean(
     analysis &&
       analysis.video_classification.is_educational_or_informational &&
       analysis.action_points.length > 0,
   );
 
-  // If current result does not have Action Points and tab was 'actions', switch back to 'summary'
   useEffect(() => {
     if (!showActionPointsTab && activeTab === 'actions') {
       setActiveTab('summary');
@@ -89,17 +125,25 @@ export default function App() {
         }),
       });
 
-      const payload = await response.json();
+      const payload = (await response.json()) as AnalyzeApiResponse & { error?: string };
       if (!response.ok) {
         throw new Error(payload?.error || 'Não foi possível analisar a transcrição.');
       }
 
-      const result = payload as VideoAnalysisResult;
-      const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const resolvedTitle = titleContext.trim() || result.video_classification.detected_topic;
+      if (payload.persistence?.status) {
+        setDbStatus(payload.persistence.status);
+      }
 
-      const newEntry: SavedAnalysisEntry = {
-        id: entryId,
+      const result: VideoAnalysisResult = {
+        video_classification: payload.video_classification,
+        summary_10_key_points: payload.summary_10_key_points,
+        action_points: payload.action_points,
+        derived_content_ideas: payload.derived_content_ideas,
+      };
+
+      const resolvedTitle = titleContext.trim() || result.video_classification.detected_topic;
+      const newEntry: SavedAnalysisEntry = payload.savedEntry ?? {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         createdAt: new Date().toISOString(),
         videoUrlOrTitle: resolvedTitle,
         transcriptExcerpt: textToAnalyze.trim().slice(0, 140),
@@ -112,8 +156,8 @@ export default function App() {
       setActiveTitle(resolvedTitle);
       setActiveTab('summary');
       setCompletedSteps([]);
-      setActiveHistoryId(entryId);
-      setHistory((prev) => [newEntry, ...prev].slice(0, 20));
+      setActiveHistoryId(newEntry.id);
+      setHistory((prev) => [newEntry, ...prev.filter((item) => item.id !== newEntry.id)].slice(0, 30));
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Ocorreu um erro inesperado ao analisar o texto.',
@@ -159,17 +203,27 @@ export default function App() {
   }
 
   function handleToggleActionStep(step: number) {
-    setCompletedSteps((prev) => {
-      const next = prev.includes(step) ? prev.filter((s) => s !== step) : [...prev, step];
-      if (activeHistoryId) {
-        setHistory((hist) =>
-          hist.map((entry) =>
-            entry.id === activeHistoryId ? { ...entry, completedSteps: next } : entry,
-          ),
-        );
+    const next = completedSteps.includes(step)
+      ? completedSteps.filter((s) => s !== step)
+      : [...completedSteps, step];
+
+    setCompletedSteps(next);
+
+    if (activeHistoryId) {
+      setHistory((hist) =>
+        hist.map((entry) =>
+          entry.id === activeHistoryId ? { ...entry, completedSteps: next } : entry,
+        ),
+      );
+
+      if (dbStatus?.tableReady) {
+        void fetch(`/api/analyses/${encodeURIComponent(activeHistoryId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ completedSteps: next }),
+        }).catch(() => undefined);
       }
-      return next;
-    });
+    }
   }
 
   function handleSelectHistoryEntry(entry: SavedAnalysisEntry) {
@@ -186,6 +240,12 @@ export default function App() {
     setHistory((prev) => prev.filter((item) => item.id !== id));
     if (activeHistoryId === id) {
       setActiveHistoryId(null);
+    }
+
+    if (dbStatus?.tableReady) {
+      void fetch(`/api/analyses/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }).catch(() => undefined);
     }
   }
 
@@ -332,7 +392,7 @@ export default function App() {
                       <span className="font-mono tabular-nums">10 pontos-chave</span>
                       <span aria-hidden="true">·</span>
                       {showActionPointsTab ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                        <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
                           <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>
                             Conteúdo instrutivo ({analysis.action_points.length} passos de ação)
@@ -340,6 +400,12 @@ export default function App() {
                         </span>
                       ) : (
                         <span>Sem guia prático (formato não instrucional)</span>
+                      )}
+                      {dbStatus?.tableReady && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Salvo no Supabase</span>
+                        </>
                       )}
                     </div>
 
@@ -478,6 +544,10 @@ export default function App() {
         isOpen={isHistoryOpen}
         entries={history}
         activeId={activeHistoryId}
+        dbStatus={dbStatus}
+        isSyncingDb={isSyncingDb}
+        onRefreshDb={() => void syncFromSupabase()}
+        onCopied={notifyCopied}
         onClose={() => setIsHistoryOpen(false)}
         onSelectEntry={handleSelectHistoryEntry}
         onDeleteEntry={handleDeleteHistoryEntry}
