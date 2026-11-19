@@ -1,3 +1,4 @@
+import { isGeminiConfigured } from '../server/gemini.ts';
 import {
   sendJson,
   sendMethodNotAllowed,
@@ -10,5 +11,5 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
     sendMethodNotAllowed(res, ['GET']);
     return;
   }
-  sendJson(res, 200, { ok: true });
+  sendJson(res, 200, { ok: true, geminiConfigured: isGeminiConfigured() });
 }

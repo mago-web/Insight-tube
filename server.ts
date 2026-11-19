@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { isGeminiConfigured } from './server/gemini.ts';
 import {
   handleAnalyzeTranscript,
   handleDbStatus,
@@ -23,7 +24,7 @@ async function startServer() {
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, geminiConfigured: isGeminiConfigured() });
   });
 
   app.get('/api/db/status', async (_req, res) => {

@@ -1,8 +1,31 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { VideoAnalysisResult } from '../src/types/analysis.ts';
 
+function getGeminiApiKey(): string | undefined {
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY,
+    process.env.API_KEY,
+  ];
+
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const cleaned = raw.trim().replace(/^["']|["']$/g, '').trim();
+    if (cleaned && cleaned !== 'MY_GEMINI_API_KEY' && cleaned !== 'SUA_CHAVE_GEMINI_AQUI') {
+      return cleaned;
+    }
+  }
+
+  return undefined;
+}
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(getGeminiApiKey());
+}
+
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
+  const apiKey = getGeminiApiKey();
   if (!apiKey) {
     throw new Error(
       'GEMINI_API_KEY_MISSING: Variável de ambiente GEMINI_API_KEY não configurada no servidor.',
@@ -19,7 +42,8 @@ function getGeminiClient(): GoogleGenAI {
 }
 
 function getGeminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+  const raw = process.env.GEMINI_MODEL?.trim().replace(/^["']|["']$/g, '').trim();
+  return raw || 'gemini-4-hydrogen';
 }
 
 const ANALYSIS_SCHEMA = {
