@@ -1,5 +1,5 @@
 import type { SavedAnalysisEntry } from '../src/types/analysis.ts';
-import { analyzeYoutubeTranscript } from './gemini.ts';
+import { analyzeYoutubeTranscript, getGeminiErrorStatus } from './gemini.ts';
 import {
   checkSupabaseStatus,
   deleteAnalysisFromSupabase,
@@ -109,6 +109,21 @@ export async function handleAnalyzeTranscript(payload: unknown): Promise<Handler
   } catch (error) {
     console.error('Erro ao analisar transcrição:', error);
     const message = error instanceof Error ? error.message : String(error);
+    const status = getGeminiErrorStatus(error);
+
+    if (status === 504 || (error instanceof Error && error.name === 'TimeoutError')) {
+      return {
+        status: 504,
+        body: { error: 'A análise demorou mais do que o esperado. Tente novamente.' },
+      };
+    }
+
+    if (status === 502 || status === 503) {
+      return {
+        status: 503,
+        body: { error: 'O Gemini está temporariamente indisponível. Aguarde um pouco e tente novamente.' },
+      };
+    }
 
     if (message.includes('GEMINI_API_KEY_MISSING')) {
       return {
@@ -130,7 +145,7 @@ export async function handleAnalyzeTranscript(payload: unknown): Promise<Handler
       };
     }
 
-    if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
+    if (status === 429 || message.includes('RESOURCE_EXHAUSTED')) {
       return {
         status: 429,
         body: {
@@ -140,7 +155,7 @@ export async function handleAnalyzeTranscript(payload: unknown): Promise<Handler
       };
     }
 
-    if (message.includes('NOT_FOUND') || message.includes('404')) {
+    if (status === 404 || message.includes('NOT_FOUND')) {
       return {
         status: 502,
         body: {

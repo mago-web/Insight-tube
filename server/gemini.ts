@@ -1,5 +1,16 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { VideoAnalysisResult } from '../src/types/analysis.ts';
+
+// Leave time for the Supabase write and JSON response within the 60-second function limit.
+const ANALYSIS_TIMEOUT_MS = 48_000;
+const RETRY_DELAY_MS = 1_000;
+const MIN_RETRY_TIME_MS = 8_000;
+
+export function getGeminiErrorStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return;
+  return typeof error.status === 'number' ? error.status : undefined;
+}
 
 function getGeminiApiKey(): string | undefined {
   const candidates = [
@@ -34,6 +45,7 @@ function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      retryOptions: { attempts: 1 },
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -271,6 +283,8 @@ export async function analyzeYoutubeTranscript(
 ): Promise<VideoAnalysisResult> {
   const ai = getGeminiClient();
   const model = getGeminiModel();
+  const deadline = performance.now() + ANALYSIS_TIMEOUT_MS;
+  const signal = AbortSignal.timeout(ANALYSIS_TIMEOUT_MS);
 
   const contextHeader = videoUrlOrTitle?.trim()
     ? `Título ou link de contexto informado pelo usuário: ${videoUrlOrTitle.trim()}\n\n`
@@ -278,15 +292,14 @@ export async function analyzeYoutubeTranscript(
 
   const prompt = `${contextHeader}Transcrição completa do vídeo do YouTube:\n"""\n${transcriptText.trim()}\n"""`;
 
-  const maxAttempts = 2;
-  let lastError: unknown;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     try {
+      signal.throwIfAborted();
       const response = await ai.models.generateContent({
         model,
         contents: prompt,
         config: {
+          abortSignal: signal,
           systemInstruction: SYSTEM_INSTRUCTION,
           responseMimeType: 'application/json',
           responseSchema: ANALYSIS_SCHEMA,
@@ -302,12 +315,18 @@ export async function analyzeYoutubeTranscript(
       const parsed = JSON.parse(rawText) as VideoAnalysisResult;
       return normalizeResult(parsed);
     } catch (error) {
-      lastError = error;
-      if (attempt < maxAttempts) {
-        await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+      const status = getGeminiErrorStatus(error);
+      const isTransient = status === 502 || status === 503 || status === 504;
+      if (
+        signal.aborted ||
+        !isTransient ||
+        attempt === 2 ||
+        deadline - performance.now() < RETRY_DELAY_MS + MIN_RETRY_TIME_MS
+      ) {
+        signal.throwIfAborted();
+        throw error;
       }
+      await delay(RETRY_DELAY_MS);
     }
   }
-
-  throw lastError;
 }

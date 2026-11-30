@@ -197,6 +197,7 @@ export async function saveAnalysisToSupabase(entry: SavedAnalysisEntry): Promise
   try {
     const response = await fetch(`${config.restUrl}/video_analyses`, {
       method: 'POST',
+      signal: AbortSignal.timeout(5_000),
       headers: buildHeaders(config.apiKey, { Prefer: 'return=minimal' }),
       body: JSON.stringify({
         id: entry.id,

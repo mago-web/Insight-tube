@@ -125,9 +125,31 @@ export default function App() {
         }),
       });
 
-      const payload = (await response.json()) as AnalyzeApiResponse & { error?: string };
+      const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+      const isJson = /^application\/(?:json|[^;\s]+\+json)(?:\s*;|$)/.test(contentType);
+      const payload = isJson
+        ? (await response.json().catch(() => null)) as (AnalyzeApiResponse & { error?: string }) | null
+        : null;
+
       if (!response.ok) {
-        throw new Error(payload?.error || 'Não foi possível analisar a transcrição.');
+        if (typeof payload?.error === 'string' && payload.error.trim()) {
+          throw new Error(payload.error);
+        }
+
+        if (response.status === 504) {
+          throw new Error('A análise demorou mais do que o esperado. Tente novamente.');
+        }
+
+        throw new Error('Não foi possível analisar a transcrição agora. Tente novamente.');
+      }
+
+      if (
+        !payload?.video_classification ||
+        !Array.isArray(payload.summary_10_key_points) ||
+        !Array.isArray(payload.action_points) ||
+        !payload.derived_content_ideas
+      ) {
+        throw new Error('A análise retornou uma resposta inválida. Tente novamente.');
       }
 
       if (payload.persistence?.status) {
