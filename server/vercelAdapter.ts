@@ -59,3 +59,9 @@ export function getQueryParam(req: VercelRequest, key: string): string | undefin
   }
   return undefined;
 }
+
+export function getAuthorizationHeader(req: VercelRequest): string | undefined {
+  const header = req.headers?.authorization;
+  if (Array.isArray(header)) return header[0];
+  return typeof header === 'string' ? header : undefined;
+}

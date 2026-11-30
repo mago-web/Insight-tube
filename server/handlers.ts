@@ -1,5 +1,5 @@
-import type { SavedAnalysisEntry } from '../src/types/analysis.ts';
-import { analyzeYoutubeTranscript, getGeminiErrorStatus } from './gemini.ts';
+import type { AuthUser, SavedAnalysisEntry } from '../src/types/analysis.ts';
+import { analyzeYoutubeTranscript } from './gemini.ts';
 import {
   checkSupabaseStatus,
   deleteAnalysisFromSupabase,
@@ -7,26 +7,179 @@ import {
   saveAnalysisToSupabase,
   updateCompletedStepsInSupabase,
 } from './supabase.ts';
+import {
+  extractBearerToken,
+  refreshSupabaseSession,
+  signInWithSupabase,
+  signOutFromSupabase,
+  signUpWithSupabase,
+  verifySupabaseAccessToken,
+} from './supabaseAuth.ts';
 
 export interface HandlerResponse {
   status: number;
   body: unknown;
 }
 
-export async function handleDbStatus(): Promise<HandlerResponse> {
-  const status = await checkSupabaseStatus();
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+async function requireAuthenticatedUser(
+  authHeader: string | undefined,
+): Promise<{ ok: true; user: AuthUser; accessToken: string } | { ok: false; response: HandlerResponse }> {
+  const accessToken = extractBearerToken(authHeader);
+  if (!accessToken) {
+    return {
+      ok: false,
+      response: {
+        status: 401,
+        body: {
+          error: 'Autenticação obrigatória. Faça login na sua conta para continuar.',
+          code: 'UNAUTHORIZED',
+        },
+      },
+    };
+  }
+
+  const user = await verifySupabaseAccessToken(accessToken);
+  if (!user) {
+    return {
+      ok: false,
+      response: {
+        status: 401,
+        body: {
+          error: 'Sessão inválida ou expirada. Faça login novamente para gerar insights.',
+          code: 'INVALID_SESSION',
+        },
+      },
+    };
+  }
+
+  return { ok: true, user, accessToken };
+}
+
+export async function handleSignUp(payload: unknown): Promise<HandlerResponse> {
+  const body = (payload && typeof payload === 'object' ? payload : {}) as {
+    email?: unknown;
+    password?: unknown;
+    fullName?: unknown;
+  };
+
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  const fullName = typeof body.fullName === 'string' ? body.fullName.trim().slice(0, 120) : undefined;
+
+  if (!email || !EMAIL_REGEX.test(email)) {
+    return { status: 400, body: { error: 'Informe um endereço de e-mail válido.' } };
+  }
+
+  if (password.length < 6 || password.length > 128) {
+    return { status: 400, body: { error: 'A senha deve ter entre 6 e 128 caracteres.' } };
+  }
+
+  const result = await signUpWithSupabase(email, password, fullName);
+  if (!result.ok) {
+    return { status: result.status, body: { error: result.error } };
+  }
+
+  if (result.requiresEmailConfirmation) {
+    return {
+      status: 200,
+      body: {
+        requiresEmailConfirmation: true,
+        user: result.user,
+        message: result.message,
+      },
+    };
+  }
+
+  return {
+    status: 201,
+    body: {
+      requiresEmailConfirmation: false,
+      ...result.session,
+    },
+  };
+}
+
+export async function handleSignIn(payload: unknown): Promise<HandlerResponse> {
+  const body = (payload && typeof payload === 'object' ? payload : {}) as {
+    email?: unknown;
+    password?: unknown;
+  };
+
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+
+  if (!email || !EMAIL_REGEX.test(email)) {
+    return { status: 400, body: { error: 'Informe um endereço de e-mail válido.' } };
+  }
+
+  if (!password || password.length > 128) {
+    return { status: 400, body: { error: 'Informe sua senha.' } };
+  }
+
+  const result = await signInWithSupabase(email, password);
+  if (!result.ok) {
+    return { status: result.status, body: { error: result.error } };
+  }
+
+  return { status: 200, body: result.session };
+}
+
+export async function handleGetCurrentUser(authHeader: string | undefined): Promise<HandlerResponse> {
+  const auth = await requireAuthenticatedUser(authHeader);
+  if (!auth.ok) return auth.response;
+  return { status: 200, body: { user: auth.user } };
+}
+
+export async function handleRefreshSession(payload: unknown): Promise<HandlerResponse> {
+  const body = (payload && typeof payload === 'object' ? payload : {}) as {
+    refreshToken?: unknown;
+  };
+
+  const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
+  if (!refreshToken) {
+    return { status: 400, body: { error: 'Token de atualização ausente.' } };
+  }
+
+  const result = await refreshSupabaseSession(refreshToken);
+  if (!result.ok) {
+    return { status: result.status, body: { error: result.error } };
+  }
+
+  return { status: 200, body: result.session };
+}
+
+export async function handleSignOut(authHeader: string | undefined): Promise<HandlerResponse> {
+  const token = extractBearerToken(authHeader);
+  if (token) {
+    await signOutFromSupabase(token);
+  }
+  return { status: 200, body: { ok: true } };
+}
+
+export async function handleDbStatus(authHeader?: string): Promise<HandlerResponse> {
+  const token = extractBearerToken(authHeader) ?? undefined;
+  const status = await checkSupabaseStatus(token);
   return { status: 200, body: status };
 }
 
-export async function handleListAnalyses(): Promise<HandlerResponse> {
-  const data = await listAnalysesFromSupabase(30);
+export async function handleListAnalyses(authHeader: string | undefined): Promise<HandlerResponse> {
+  const auth = await requireAuthenticatedUser(authHeader);
+  if (!auth.ok) return auth.response;
+
+  const data = await listAnalysesFromSupabase(auth.user.id, auth.accessToken, 30);
   return { status: 200, body: data };
 }
 
 export async function handleUpdateAnalysisSteps(
   id: string | undefined,
   payload: unknown,
+  authHeader: string | undefined,
 ): Promise<HandlerResponse> {
+  const auth = await requireAuthenticatedUser(authHeader);
+  if (!auth.ok) return auth.response;
+
   const body = (payload && typeof payload === 'object' ? payload : {}) as {
     completedSteps?: unknown;
   };
@@ -41,19 +194,39 @@ export async function handleUpdateAnalysisSteps(
   const sanitizedSteps = body.completedSteps.filter((step): step is number =>
     Number.isInteger(step),
   );
-  const ok = await updateCompletedStepsInSupabase(id, sanitizedSteps);
+  const ok = await updateCompletedStepsInSupabase(
+    id,
+    sanitizedSteps,
+    auth.user.id,
+    auth.accessToken,
+  );
   return { status: 200, body: { ok } };
 }
 
-export async function handleDeleteAnalysis(id: string | undefined): Promise<HandlerResponse> {
+export async function handleDeleteAnalysis(
+  id: string | undefined,
+  authHeader: string | undefined,
+): Promise<HandlerResponse> {
+  const auth = await requireAuthenticatedUser(authHeader);
+  if (!auth.ok) return auth.response;
+
   if (!id) {
     return { status: 400, body: { error: 'ID inválido.' } };
   }
-  const ok = await deleteAnalysisFromSupabase(id);
+  const ok = await deleteAnalysisFromSupabase(id, auth.user.id, auth.accessToken);
   return { status: 200, body: { ok } };
 }
 
-export async function handleAnalyzeTranscript(payload: unknown): Promise<HandlerResponse> {
+export async function handleAnalyzeTranscript(
+  payload: unknown,
+  authHeader: string | undefined,
+): Promise<HandlerResponse> {
+  // Enforce Supabase authentication strictly BEFORE any Gemini API call
+  const auth = await requireAuthenticatedUser(authHeader);
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   try {
     const body = (payload && typeof payload === 'object' ? payload : {}) as {
       transcript_text?: unknown;
@@ -88,6 +261,7 @@ export async function handleAnalyzeTranscript(payload: unknown): Promise<Handler
 
     const entry: SavedAnalysisEntry = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      userId: auth.user.id,
       createdAt: new Date().toISOString(),
       videoUrlOrTitle: titleContext || result.video_classification.detected_topic,
       transcriptExcerpt: transcript_text.trim().slice(0, 140),
@@ -96,7 +270,7 @@ export async function handleAnalyzeTranscript(payload: unknown): Promise<Handler
       completedSteps: [],
     };
 
-    const persistence = await saveAnalysisToSupabase(entry);
+    const persistence = await saveAnalysisToSupabase(entry, auth.user.id, auth.accessToken);
 
     return {
       status: 200,
@@ -109,21 +283,6 @@ export async function handleAnalyzeTranscript(payload: unknown): Promise<Handler
   } catch (error) {
     console.error('Erro ao analisar transcrição:', error);
     const message = error instanceof Error ? error.message : String(error);
-    const status = getGeminiErrorStatus(error);
-
-    if (status === 504 || (error instanceof Error && error.name === 'TimeoutError')) {
-      return {
-        status: 504,
-        body: { error: 'A análise demorou mais do que o esperado. Tente novamente.' },
-      };
-    }
-
-    if (status === 502 || status === 503) {
-      return {
-        status: 503,
-        body: { error: 'O Gemini está temporariamente indisponível. Aguarde um pouco e tente novamente.' },
-      };
-    }
 
     if (message.includes('GEMINI_API_KEY_MISSING')) {
       return {
@@ -145,7 +304,7 @@ export async function handleAnalyzeTranscript(payload: unknown): Promise<Handler
       };
     }
 
-    if (status === 429 || message.includes('RESOURCE_EXHAUSTED')) {
+    if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
       return {
         status: 429,
         body: {
@@ -155,7 +314,7 @@ export async function handleAnalyzeTranscript(payload: unknown): Promise<Handler
       };
     }
 
-    if (status === 404 || message.includes('NOT_FOUND')) {
+    if (message.includes('NOT_FOUND') || message.includes('404')) {
       return {
         status: 502,
         body: {

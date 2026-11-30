@@ -1,5 +1,6 @@
 import { handleListAnalyses } from '../../server/handlers.ts';
 import {
+  getAuthorizationHeader,
   sendJson,
   sendMethodNotAllowed,
   type VercelRequest,
@@ -12,6 +13,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return;
   }
 
-  const result = await handleListAnalyses();
+  const result = await handleListAnalyses(getAuthorizationHeader(req));
   sendJson(res, result.status, result.body);
 }

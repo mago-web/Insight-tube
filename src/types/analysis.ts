@@ -1,3 +1,16 @@
+export interface AuthUser {
+  id: string;
+  email: string;
+  fullName?: string;
+}
+
+export interface AuthSessionPayload {
+  user: AuthUser;
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: number;
+}
+
 export interface VideoClassification {
   is_educational_or_informational: boolean;
   content_category: 'educational' | 'informational' | 'tutorial' | 'how-to' | 'entertainment' | 'vlog' | 'other';
@@ -50,6 +63,7 @@ export interface VideoAnalysisResult {
 
 export interface SavedAnalysisEntry {
   id: string;
+  userId?: string;
   createdAt: string;
   videoUrlOrTitle: string;
   transcriptExcerpt: string;

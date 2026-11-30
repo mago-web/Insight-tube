@@ -9,7 +9,12 @@ import {
   handleAnalyzeTranscript,
   handleDbStatus,
   handleDeleteAnalysis,
+  handleGetCurrentUser,
   handleListAnalyses,
+  handleRefreshSession,
+  handleSignIn,
+  handleSignOut,
+  handleSignUp,
   handleUpdateAnalysisSteps,
 } from './server/handlers.ts';
 
@@ -27,28 +32,57 @@ async function startServer() {
     res.json({ ok: true, geminiConfigured: isGeminiConfigured() });
   });
 
-  app.get('/api/db/status', async (_req, res) => {
-    const result = await handleDbStatus();
+  app.post('/api/auth/signup', async (req, res) => {
+    const result = await handleSignUp(req.body);
     res.status(result.status).json(result.body);
   });
 
-  app.get('/api/analyses', async (_req, res) => {
-    const result = await handleListAnalyses();
+  app.post('/api/auth/login', async (req, res) => {
+    const result = await handleSignIn(req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/auth/me', async (req, res) => {
+    const result = await handleGetCurrentUser(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/refresh', async (req, res) => {
+    const result = await handleRefreshSession(req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/logout', async (req, res) => {
+    const result = await handleSignOut(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/db/status', async (req, res) => {
+    const result = await handleDbStatus(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/analyses', async (req, res) => {
+    const result = await handleListAnalyses(req.headers.authorization);
     res.status(result.status).json(result.body);
   });
 
   app.patch('/api/analyses/:id', async (req, res) => {
-    const result = await handleUpdateAnalysisSteps(req.params.id, req.body);
+    const result = await handleUpdateAnalysisSteps(
+      req.params.id,
+      req.body,
+      req.headers.authorization,
+    );
     res.status(result.status).json(result.body);
   });
 
   app.delete('/api/analyses/:id', async (req, res) => {
-    const result = await handleDeleteAnalysis(req.params.id);
+    const result = await handleDeleteAnalysis(req.params.id, req.headers.authorization);
     res.status(result.status).json(result.body);
   });
 
   app.post('/api/analyze', async (req, res) => {
-    const result = await handleAnalyzeTranscript(req.body);
+    const result = await handleAnalyzeTranscript(req.body, req.headers.authorization);
     res.status(result.status).json(result.body);
   });
 
