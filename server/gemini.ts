@@ -2,14 +2,30 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { VideoAnalysisResult } from '../src/types/analysis.ts';
 
-// Leave time for the Supabase write and JSON response within the 60-second function limit.
-const ANALYSIS_TIMEOUT_MS = 48_000;
-const RETRY_DELAY_MS = 1_000;
-const MIN_RETRY_TIME_MS = 8_000;
+const DEFAULT_PRIMARY_MODEL = 'gemini-4-hydrogen';
+const FAST_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+
+// On Vercel (60s maxDuration), reserve ~10s for auth, Supabase save, and response overhead.
+const TOTAL_TIMEOUT_MS = process.env.VERCEL ? 50_000 : 90_000;
+const PRIMARY_ATTEMPT_TIMEOUT_MS = process.env.VERCEL ? 24_000 : 30_000;
+const RETRY_DELAY_MS = 600;
+const MIN_FALLBACK_TIME_MS = 10_000;
 
 export function getGeminiErrorStatus(error: unknown): number | undefined {
   if (typeof error !== 'object' || error === null || !('status' in error)) return;
   return typeof error.status === 'number' ? error.status : undefined;
+}
+
+export function isTimeoutOrAbortError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const name = 'name' in error && typeof error.name === 'string' ? error.name : '';
+  const message = 'message' in error && typeof error.message === 'string' ? error.message.toLowerCase() : '';
+  return (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    message.includes('aborted due to timeout') ||
+    message.includes('operation was aborted')
+  );
 }
 
 function getGeminiApiKey(): string | undefined {
@@ -55,7 +71,20 @@ function getGeminiClient(): GoogleGenAI {
 
 function getGeminiModel(): string {
   const raw = process.env.GEMINI_MODEL?.trim().replace(/^["']|["']$/g, '').trim();
-  return raw || 'gemini-4-hydrogen';
+  return raw || DEFAULT_PRIMARY_MODEL;
+}
+
+function getThinkingConfig(
+  model: string,
+  preferMinimal = false,
+): { thinkingLevel: ThinkingLevel } | undefined {
+  if (/^gemini-3\.1-flash-lite/i.test(model)) {
+    return { thinkingLevel: preferMinimal ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW };
+  }
+  if (/^gemini-[34]/i.test(model)) {
+    return { thinkingLevel: ThinkingLevel.LOW };
+  }
+  return undefined;
 }
 
 const ANALYSIS_SCHEMA = {
@@ -282,28 +311,52 @@ export async function analyzeYoutubeTranscript(
   videoUrlOrTitle?: string,
 ): Promise<VideoAnalysisResult> {
   const ai = getGeminiClient();
-  const model = getGeminiModel();
-  const deadline = performance.now() + ANALYSIS_TIMEOUT_MS;
-  const signal = AbortSignal.timeout(ANALYSIS_TIMEOUT_MS);
+  const primaryModel = getGeminiModel();
+  const deadline = performance.now() + TOTAL_TIMEOUT_MS;
 
   const contextHeader = videoUrlOrTitle?.trim()
     ? `Título ou link de contexto informado pelo usuário: ${videoUrlOrTitle.trim()}\n\n`
     : '';
 
-  const prompt = `${contextHeader}Transcrição completa do vídeo do YouTube:\n"""\n${transcriptText.trim()}\n"""`;
+  const compactTranscript = transcriptText
+    .trim()
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n');
 
-  for (let attempt = 1; ; attempt++) {
+  const prompt = `${contextHeader}Transcrição completa do vídeo do YouTube:\n"""\n${compactTranscript}\n"""`;
+
+  const candidateModels =
+    primaryModel === FAST_FALLBACK_MODEL
+      ? [primaryModel]
+      : [primaryModel, FAST_FALLBACK_MODEL];
+
+  let lastError: unknown;
+
+  for (let i = 0; i < candidateModels.length; i++) {
+    const model = candidateModels[i];
+    const hasNextFallback = i < candidateModels.length - 1;
+    const remainingMs = Math.floor(deadline - performance.now());
+
+    if (remainingMs < 3_000) {
+      break;
+    }
+
+    const attemptTimeoutMs = hasNextFallback
+      ? Math.max(8_000, Math.min(PRIMARY_ATTEMPT_TIMEOUT_MS, remainingMs - MIN_FALLBACK_TIME_MS))
+      : remainingMs;
+
+    const thinkingConfig = getThinkingConfig(model, !hasNextFallback && remainingMs < 20_000);
+
     try {
-      signal.throwIfAborted();
       const response = await ai.models.generateContent({
         model,
         contents: prompt,
         config: {
-          abortSignal: signal,
+          abortSignal: AbortSignal.timeout(attemptTimeoutMs),
           systemInstruction: SYSTEM_INSTRUCTION,
           responseMimeType: 'application/json',
           responseSchema: ANALYSIS_SCHEMA,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          ...(thinkingConfig ? { thinkingConfig } : {}),
         },
       });
 
@@ -315,18 +368,30 @@ export async function analyzeYoutubeTranscript(
       const parsed = JSON.parse(rawText) as VideoAnalysisResult;
       return normalizeResult(parsed);
     } catch (error) {
+      lastError = error;
       const status = getGeminiErrorStatus(error);
-      const isTransient = status === 502 || status === 503 || status === 504;
-      if (
-        signal.aborted ||
-        !isTransient ||
-        attempt === 2 ||
-        deadline - performance.now() < RETRY_DELAY_MS + MIN_RETRY_TIME_MS
-      ) {
-        signal.throwIfAborted();
+      const isRecoverable =
+        isTimeoutOrAbortError(error) ||
+        status === 429 ||
+        status === 502 ||
+        status === 503 ||
+        status === 504;
+
+      if (!hasNextFallback || !isRecoverable) {
         throw error;
       }
+
+      const remainingAfterError = Math.floor(deadline - performance.now());
+      if (remainingAfterError < MIN_FALLBACK_TIME_MS) {
+        throw error;
+      }
+
+      console.warn(
+        `Modelo ${model} excedeu o tempo ou sofreu instabilidade (${status ?? 'timeout'}); alternando para ${candidateModels[i + 1]}.`,
+      );
       await delay(RETRY_DELAY_MS);
     }
   }
+
+  throw lastError ?? new DOMException('The operation was aborted due to timeout', 'TimeoutError');
 }

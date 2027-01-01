@@ -1,5 +1,5 @@
 import type { AuthUser, SavedAnalysisEntry } from '../src/types/analysis.ts';
-import { analyzeYoutubeTranscript } from './gemini.ts';
+import { analyzeYoutubeTranscript, isTimeoutOrAbortError } from './gemini.ts';
 import {
   checkSupabaseStatus,
   deleteAnalysisFromSupabase,
@@ -282,7 +282,17 @@ export async function handleAnalyzeTranscript(
     };
   } catch (error) {
     console.error('Erro ao analisar transcrição:', error);
+    const errorName = error instanceof Error ? error.name : '';
     const message = error instanceof Error ? error.message : String(error);
+
+    if (errorName === 'TimeoutError' || errorName === 'AbortError') {
+      return {
+        status: 504,
+        body: {
+          error: 'A análise demorou mais do que o esperado. Tente novamente.',
+        },
+      };
+    }
 
     if (message.includes('GEMINI_API_KEY_MISSING')) {
       return {

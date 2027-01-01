@@ -1,4 +1,5 @@
 import type { SavedAnalysisEntry, VideoAnalysisResult } from '../src/types/analysis.ts';
+import { getSupabaseEndpoints } from './supabaseConfig.ts';
 
 export interface SupabaseStatus {
   configured: boolean;
@@ -21,15 +22,12 @@ interface SupabaseRow {
 }
 
 function getSupabaseConfig(): { restUrl: string; apiKey: string } | null {
-  const rawUrl = process.env.SUPABASE_REST_URL?.trim();
-  const apiKey = process.env.SUPABASE_API_KEY?.trim().replace(/^["']|["']$/g, '').trim();
-
-  if (!rawUrl || !apiKey) {
-    return null;
-  }
-
-  const normalizedUrl = rawUrl.replace(/^["']|["']$/g, '').trim().replace(/\/+$/, '');
-  return { restUrl: normalizedUrl, apiKey };
+  const endpoints = getSupabaseEndpoints();
+  if (!endpoints) return null;
+  return {
+    restUrl: endpoints.restUrl,
+    apiKey: endpoints.apiKey,
+  };
 }
 
 function buildHeaders(

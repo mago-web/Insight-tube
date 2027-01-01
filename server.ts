@@ -17,6 +17,7 @@ import {
   handleSignUp,
   handleUpdateAnalysisSteps,
 } from './server/handlers.ts';
+import { getSupabaseConfigDiagnostics } from './server/supabaseConfig.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,7 +30,11 @@ async function startServer() {
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, geminiConfigured: isGeminiConfigured() });
+    res.json({
+      ok: true,
+      geminiConfigured: isGeminiConfigured(),
+      ...getSupabaseConfigDiagnostics(),
+    });
   });
 
   app.post('/api/auth/signup', async (req, res) => {

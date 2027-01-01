@@ -1,4 +1,5 @@
 import type { AuthSessionPayload, AuthUser } from '../src/types/analysis.ts';
+import { getSupabaseEndpoints } from './supabaseConfig.ts';
 
 interface SupabaseAuthConfig {
   authUrl: string;
@@ -31,22 +32,11 @@ interface GoTrueSessionResponse {
 }
 
 export function getSupabaseAuthConfig(): SupabaseAuthConfig | null {
-  const rawBase = process.env.SUPABASE_URL?.trim() || process.env.SUPABASE_REST_URL?.trim();
-  const apiKey = process.env.SUPABASE_API_KEY?.trim().replace(/^["']|["']$/g, '').trim();
-
-  if (!rawBase || !apiKey) {
-    return null;
-  }
-
-  const cleanBase = rawBase
-    .replace(/^["']|["']$/g, '')
-    .trim()
-    .replace(/\/rest\/v1\/?$/i, '')
-    .replace(/\/+$/, '');
-
+  const endpoints = getSupabaseEndpoints();
+  if (!endpoints) return null;
   return {
-    authUrl: `${cleanBase}/auth/v1`,
-    apiKey,
+    authUrl: endpoints.authUrl,
+    apiKey: endpoints.apiKey,
   };
 }
 
