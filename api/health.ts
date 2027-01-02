@@ -1,4 +1,4 @@
-import { isGeminiConfigured } from '../server/gemini.ts';
+import { isAiWebhookConfigured } from '../server/aiWebhook.ts';
 import { getSupabaseConfigDiagnostics } from '../server/supabaseConfig.ts';
 import {
   sendJson,
@@ -14,7 +14,7 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
   }
   sendJson(res, 200, {
     ok: true,
-    geminiConfigured: isGeminiConfigured(),
+    aiWebhookConfigured: isAiWebhookConfigured(),
     ...getSupabaseConfigDiagnostics(),
   });
 }

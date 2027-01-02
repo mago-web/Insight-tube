@@ -153,7 +153,7 @@ export function AuthGate({ onAuthenticated, sessionNotice }: AuthGateProps) {
                   Geração protegida por conta
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
-                  Todas as chamadas à API do Gemini são validadas no servidor e liberadas somente
+                  Todas as solicitações de análise por IA são validadas no servidor e liberadas somente
                   para sessões autenticadas.
                 </p>
               </div>

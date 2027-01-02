@@ -1,5 +1,5 @@
 import type { AuthUser, SavedAnalysisEntry } from '../src/types/analysis.ts';
-import { analyzeYoutubeTranscript, isTimeoutOrAbortError } from './gemini.ts';
+import { AiWebhookError, analyzeYoutubeTranscript, isTimeoutOrAbortError } from './aiWebhook.ts';
 import {
   checkSupabaseStatus,
   deleteAnalysisFromSupabase,
@@ -221,7 +221,7 @@ export async function handleAnalyzeTranscript(
   payload: unknown,
   authHeader: string | undefined,
 ): Promise<HandlerResponse> {
-  // Enforce Supabase authentication strictly BEFORE any Gemini API call
+  // Enforce Supabase authentication strictly BEFORE any AI webhook call
   const auth = await requireAuthenticatedUser(authHeader);
   if (!auth.ok) {
     return auth.response;
@@ -285,7 +285,7 @@ export async function handleAnalyzeTranscript(
     const errorName = error instanceof Error ? error.name : '';
     const message = error instanceof Error ? error.message : String(error);
 
-    if (errorName === 'TimeoutError' || errorName === 'AbortError') {
+    if (errorName === 'TimeoutError' || errorName === 'AbortError' || isTimeoutOrAbortError(error)) {
       return {
         status: 504,
         body: {
@@ -294,44 +294,61 @@ export async function handleAnalyzeTranscript(
       };
     }
 
-    if (message.includes('GEMINI_API_KEY_MISSING')) {
-      return {
-        status: 500,
-        body: {
-          error:
-            'A variável de ambiente GEMINI_API_KEY não está configurada no servidor. Configure-a nas variáveis de ambiente da Vercel (Settings > Environment Variables) e faça um novo deploy.',
-        },
-      };
-    }
-
-    if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')) {
-      return {
-        status: 403,
-        body: {
-          error:
-            'Chave da API Gemini inválida ou sem permissão. Verifique o valor da variável GEMINI_API_KEY nas variáveis de ambiente do servidor.',
-        },
-      };
-    }
-
-    if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
-      return {
-        status: 429,
-        body: {
-          error:
-            'Limite de requisições da API Gemini atingido no momento. Aguarde alguns segundos e tente novamente.',
-        },
-      };
-    }
-
-    if (message.includes('NOT_FOUND') || message.includes('404')) {
-      return {
-        status: 502,
-        body: {
-          error:
-            'Modelo Gemini indisponível para esta chave de API. Você pode definir um modelo compatível na variável de ambiente GEMINI_MODEL na Vercel.',
-        },
-      };
+    if (error instanceof AiWebhookError) {
+      switch (error.code) {
+        case 'AI_WEBHOOK_URL_MISSING':
+          return {
+            status: 500,
+            body: {
+              error:
+                'A variável de ambiente AI_WEBHOOK_URL não está configurada no servidor. Configure-a no .env (local) ou nas variáveis de ambiente da Vercel e reinicie/faça um novo deploy.',
+            },
+          };
+        case 'AI_WEBHOOK_NO_RESPONSE_MODULE':
+          return {
+            status: 502,
+            body: {
+              error:
+                'O webhook de IA recebeu a solicitação, mas não devolveu o resultado. Verifique se o cenário possui um módulo "Webhook response" retornando o JSON da análise.',
+            },
+          };
+        case 'AI_WEBHOOK_INVALID_JSON':
+        case 'AI_WEBHOOK_INVALID_SHAPE':
+          return {
+            status: 502,
+            body: {
+              error:
+                'O webhook de IA retornou uma resposta em formato inesperado. Verifique se ele devolve o JSON da análise no formato esperado.',
+            },
+          };
+        case 'AI_WEBHOOK_HTTP_ERROR': {
+          const status = error.httpStatus;
+          if (status === 429) {
+            return {
+              status: 429,
+              body: {
+                error:
+                  'Limite de requisições do webhook de IA atingido no momento. Aguarde alguns segundos e tente novamente.',
+              },
+            };
+          }
+          if (status === 410 || status === 404) {
+            return {
+              status: 502,
+              body: {
+                error:
+                  'O webhook de IA não está ativo. Verifique se o cenário está ligado e se a URL em AI_WEBHOOK_URL está correta.',
+              },
+            };
+          }
+          return {
+            status: 502,
+            body: {
+              error: `O webhook de IA retornou um erro (status ${status ?? 'desconhecido'}). Tente novamente em instantes.`,
+            },
+          };
+        }
+      }
     }
 
     return {

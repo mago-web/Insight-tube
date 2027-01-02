@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { isGeminiConfigured } from './server/gemini.ts';
+import { isAiWebhookConfigured } from './server/aiWebhook.ts';
 import {
   handleAnalyzeTranscript,
   handleDbStatus,
@@ -32,7 +32,7 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      geminiConfigured: isGeminiConfigured(),
+      aiWebhookConfigured: isAiWebhookConfigured(),
       ...getSupabaseConfigDiagnostics(),
     });
   });
